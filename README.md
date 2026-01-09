@@ -61,15 +61,12 @@ public/
 ```bash
   git clone https://github.com/drakub/CI4_swagger_ui.git
 ```
-```bash
-  cd ci4-swagger-ui
-```
 
 ### 2. Install dependencies
 
 - Change to the project root using (where the project has been cloned)
 ```bash
-> cd project_root
+  cd project_root
 ```
 - Install composer as the package manager
 
