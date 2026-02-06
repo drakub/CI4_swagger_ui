@@ -199,4 +199,11 @@ class App extends BaseConfig
      * @see http://www.w3.org/TR/CSP/
      */
     public bool $CSPEnabled = false;
+
+    /**
+     * YetiForce API Custom Properties
+     */
+    public bool $apiLogAllRequests = true;
+    public bool $ENCRYPT_DATA_TRANSFER = false;
+    public string $AUTH_METHOD = 'StaticDummy';
 }
