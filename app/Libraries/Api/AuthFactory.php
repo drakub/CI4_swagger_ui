@@ -10,13 +10,13 @@ class AuthFactory
 
     public static function authenticate(RequestInterface $request)
     {
-        // 1. Get method from config (app/Config/Api.php)
-        //method = config('App')->AUTH_METHOD ?? 'Basic';
-        $method = config('App')->AUTH_METHOD;
+        // 1. Get method from the request or default to config (app/Config/Api.php)
+        $authHeader = $request->getHeaderLine('Authorization');
+        $method = explode(' ', $authHeader)[0];
+        $method = $method ?: config('App')->AUTH_METHOD;
 
-        // 2. Resolve the class name
+        // 2. Resolve the class name and check if class exists
         $className = "\\App\\Libraries\\Auth\\" . ucfirst($method);
-
         if (!class_exists($className)) {
             throw new \RuntimeException("Auth method [$className] not supported.");
         }

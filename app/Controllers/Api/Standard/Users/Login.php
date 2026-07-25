@@ -3,20 +3,26 @@
 namespace App\Controllers\Api\Standard\Users;
 
 use App\Controllers\Api\ApiBaseController;
+use App\Libraries\AppUser;
 use App\Models\ApiSessionModel;
 use App\Models\UserModel;
+use App\Traits\LoginHistoryTrait;
 use CodeIgniter\API\ResponseTrait;
+use Config\Database;
 use Exception;
 
 use OpenApi\Attributes as OA;
+use Random\RandomException;
 
 class Login extends ApiBaseController
 {
     use ResponseTrait;
+    use LoginHistoryTrait;
 
     protected $userModel;
     protected $sessionModel;
-    protected $helpers; // For general utilities
+    protected $helpers;
+    protected array $currentUser;
 
     public function __construct()
     {
@@ -24,13 +30,24 @@ class Login extends ApiBaseController
         $this->sessionModel = new ApiSessionModel();
     }
 
+    public function process() {
+
+    }
+
     /**
      * Handles the POST request for user login.
+     * @throws Exception
      */
     #[OA\Post(
-        path: 'api/public/index.php/ws/Standard/{moduleName}/Login',
+        path: '/api/public/index.php/ws/Standard/Users/Login',
         description: "Logs user into the system",
         summary: 'Authentication API',
+        security: [
+            [
+                'BasicAuth' => [],
+                'ApiKeyAuth' => [],
+            ],
+        ],
         requestBody: new OA\RequestBody(
             required: true,
             content: new OA\JsonContent(
@@ -59,112 +76,175 @@ class Login extends ApiBaseController
             new OA\Response(response: 500, description: 'Internal server error')
         ]
     )]
-    public function index()
+    public function post()
     {
-        $username = $this->request->getPost('userName');
-        $password = $this->request->getPost('password');
+        // 1. Validate Credentials
+        $this->checkAccess();
 
-        try {
-            $userData = $this->checkAccess($username, $password);
-
-            // Mock check for 2FA requirement (YetiForce uses 'login_method' => 'PLL_PASSWORD_2FA')
-            // Mock check for 2FA requirement (YetiForce uses 'login_method' => 'PLL_PASSWORD_2FA')
-            $is2FARequired = false; // Implement your logic here based on $userData
-
-            if ($is2FARequired) {
-                // Return a specific HTTP 412 status code if 2FA is obligatory
-                return $this->fail([
-                    'status' => 0,
-                    'error' => [
-                        'message' => '2FA required', // Translate this
-                        'code'    => 412,
-                    ],
-                ], 412, 'Precondition Failed');
-            }
-
-            // If access is fine and 2FA is passed, save data (create session/token)
-            $token = $this->saveData($userData);
-
-            // Build and return the final API response data
-            return $this->respond($this->returnData($userData, $token));
-
-        } catch (Exception $e) {
-            // Generic error handler for checkAccess exceptions (401 Invalid access)
-            return $this->failUnauthorized($e->getMessage());
+        // 2. 2FA Check
+        if ($this->currentUser['login_method'] === 'PLL_PASSWORD_2FA' && ($response = $this->twoFactorAuth())) {
+            $res = service('response');
+            $res->setStatusCode(412);
+            $res->setJSON([
+                'status' => 0,
+                'error' => [
+                    'message' => "2FA Required: $response",
+                    'code' => 412,
+                ],
+            ]);
+            $res->send();
+            exit;
         }
+
+        // 3. Save Session & Logs
+        $this->saveData();
+
+        // 4. Return Data to Dispatcher (which wraps it in status: 1)
+        return $this->returnData();
     }
 
     /**
-     * Verify user credentials and existence.
-     * Maps to YetiForce checkAccess()
-     * @throws Exception
+     * Update user session.
+     * Replicates YetiForce createSession logic for CI4.
+     *
+     * @return void
      */
-    protected function checkAccess(string $username, string $password): array
+    protected function createSession(): void
     {
-        $userData = $this->userModel->where('username', $username)->where('status', 1)->first();
+        // 1. Generate unique SID (Session ID)
+        $sid = hash('sha256', microtime(true) . random_int(1, 999999) . random_int(1, 999999));
+        $this->setUserData('sid', $sid);
 
-        if (!$userData) {
-            // Log this attempt
-            throw new Exception('Invalid data access (User not found)');
+        // 2. Extract params from JSON body (CI4 equivalent to getArray('params'))
+        $params = $this->request->getJSONVar('params') ?? [];
+
+        // 3. Handle Language Logic
+        if (!empty($params['language'])) {
+            $this->setUserData('language', $params['language']);
+            unset($params['language']);
+        } else {
+            // Fallback to class method or app default
+            $this->setUserData('language', $this->getLanguage());
         }
 
-        // Verify the password hash
-        if (!password_verify($password, $userData['password_hash'])) {
-            // Log incorrect password attempt
-            throw new Exception('Invalid data access (Incorrect password)');
-        }
+        // 4. Persistence via Query Builder
+        $db = Database::connect();
+        $tableName = $this->app['tables']['session']; // Injected from Dispatcher/Registry
 
-        return $userData;
+        $db->table($tableName)->insert([
+            'id'          => $this->getUserData('sid'),
+            'user_id'     => $this->getUserData('id'),
+            'created'     => date('Y-m-d H:i:s'),
+            'changed'     => date('Y-m-d H:i:s'),
+            'language'    => $this->getUserData('language'),
+            'params'      => json_encode($params),
+            'ip'          => $this->request->getIPAddress(),
+            'last_method' => $this->request->getServer('REQUEST_URI'),
+            'agent'       => substr($this->request->getUserAgent()->getAgentString() ?: '-', 0, 100),
+        ]);
     }
+
+
+    /**
+     * Check access data.
+     *
+     * @return void
+     *@throws Exception
+     */
+    protected function checkAccess(): void
+    {
+        // 1. Setup DB and Query
+        $db = Database::connect();
+        // Assuming $this->app['tables']['user'] was injected by the Dispatcher via Registry
+        $tableName = $this->app['tables']['user'] ?? 'w_yf_api_user';
+
+        $userData = $db->table($tableName)
+            ->where([
+                'user_name' => $this->request->getJSONVar('username'),
+                'status'    => 1
+            ])
+            ->get()
+            ->getRowArray();
+
+        // 2. Handle User Not Found
+        $passwordRaw = $this->request->getJSONVar('password') ?? '';
+        if (!$userData) {
+            $this->saveLoginHistory(['status' => 'ERR_USER_NOT_FOUND']);
+
+            // Anti-timing attack: verify against an empty string/hash
+            password_verify($passwordRaw, '');
+
+            throw new Exception('Invalid data access', 401);
+        }
+
+        // 3. Set User Data in context (Internal state)
+        $this->currentUser = $userData;
+        $this->currentUser['type'] = (int)$userData['type'];
+        $this->currentUser['custom_params'] = [
+            'ip' => $this->request->getIPAddress(),
+        ];
+        $this->setAllUserData($this->currentUser);
+
+        // 4. Verify Password
+        // In CI4, password_verify is the standard for hashes.
+        if (!password_verify($passwordRaw, $userData['password'])) {
+            $this->updateUser([
+                'custom_params' => json_encode([
+                    'invalid_login'      => 'Invalid user password',
+                    'invalid_login_time' => date('Y-m-d H:i:s'),
+                ]),
+            ]);
+
+            $this->saveLoginHistory(['status' => 'ERR_INCORRECT_PASSWORD']);
+
+            throw new Exception('Invalid username or password', 401);
+        }
+    }
+
 
     /**
      * Create a custom API token/session record in the database.
+     * @throws RandomException
      */
-    protected function saveData(array $userData): string
+    protected function saveData(): string
     {
-        // Generate a secure, unique API token (SID)
-        $sid = bin2hex(random_bytes(32));
+        $this->updateUser([
+            'login_time' => date(static::DATE_TIME_FORMAT),
+        ]);
 
-        $data = [
-            'id'        => $sid,
-            'user_id'   => $userData['id'],
-            'created'   => date('Y-m-d H:i:s'),
-            'changed'   => date('Y-m-d H:i:s'),
-            'ip'        => $this->request->getIPAddress(),
-            // Add language/params logic here from the request
-        ];
+        $this->createSession();
+        $this->currentUser['sid'] = $this->getUserData('sid');
 
-        $this->sessionModel->insert($data);
+        $this->saveLoginHistory([
+            'status' => 'LBL_SIGNED_IN',
+        ]);
 
-        // Update last login time in user table
-        $this->userModel->update($userData['id'], ['last_login_at' => date('Y-m-d H:i:s')]);
-
-        // Log successful login history using a custom library/model
-        // service('LoginHistoryLibrary')->save(['status' => 'LBL_SIGNED_IN']);
-
-        return $sid;
+        return $this->currentUser['sid'];
     }
 
     /**
      * Build the response array with all user details and preferences.
-     * Maps to YetiForce returnData()
+     * @throws Exception
      */
-    protected function returnData(array $userData, string $token): array
+    protected function returnData(): array
     {
-        // Fetch specific user preferences/details from other tables if needed
-        // $userPreferences = $this->userModel->getPreferences($userData['id']);
-
+        // Use the library to get the current user context
+        AppUser::setCurrentUserId($this->getUserData('user_id'));
+        $userModel = AppUser::getCurrentUserModel();
         return [
-            'token'         => $token,
-            'name'          => $userData['username'], // Or full name
-            'lastLoginTime' => $userData['last_login_at'],
+            'token'         => $this->currentUser['sid'],
+            'name'          => $this->currentUser['user_name'],
+            'lastLoginTime' => date('Y-m-d H:i:s'),
             'logged'        => true,
             'preferences'   => [
-                // Map all preferences (hour_format, time_zone, currency_id, etc.)
                 'date_format' => 'Y-m-d',
                 'time_zone'   => 'UTC',
             ],
-            // Add 2FA related fields if necessary
         ];
+    }
+
+    private function twoFactorAuth(): string
+    {
+        return '';
     }
 }

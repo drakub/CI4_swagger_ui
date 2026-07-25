@@ -4,6 +4,7 @@ namespace App\Controllers\Api\Standard;
 
 use App\Controllers\Api\ApiBaseController;
 use App\Libraries\Api\ApiRegistry;
+use App\Libraries\AppUser;
 
 /**
  * Master Dispatcher Controller
@@ -30,15 +31,20 @@ class Dispatcher extends ApiBaseController
 
             // 3. Inject current context (Use null coalescing to avoid errors if filter didn't run)
             $handler->request    = $this->request;
-            $handler->userData   = ApiRegistry::$userData ?? [];
             $handler->app        = ApiRegistry::$app ?? [];
+            $handler->userData   = ApiRegistry::$userData ?? [];
+            $handler->moduleName = $module; // lets generic BaseModule/BaseAction handlers know which module was requested
+            if (!empty($handler->userData['id'])) {
+                AppUser::setCurrentUserId($handler->userData['id']);
+            }
+            $handler->setAllUserData(ApiRegistry::$userData ?? []);
 
-            // 4. Run Pre-Process and Action
+            // 4. Run Pre-Process and Action. SKIP preProcess if we are it is a login request
+            // TODO: Do not run preProcess for login request
             $handler->preProcess();
 
             // Call the method matching the HTTP Verb (get, post, etc.)
             $method = strtolower($this->request->getMethod());
-
             if (!method_exists($handler, $method)) {
                 return $this->fail("Method {$method} not supported for this action", 405);
             }

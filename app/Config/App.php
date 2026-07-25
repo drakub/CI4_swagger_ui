@@ -205,5 +205,5 @@ class App extends BaseConfig
      */
     public bool $apiLogAllRequests = true;
     public bool $ENCRYPT_DATA_TRANSFER = false;
-    public string $AUTH_METHOD = 'StaticDummy';
+    public string $AUTH_METHOD = 'Basic';
 }

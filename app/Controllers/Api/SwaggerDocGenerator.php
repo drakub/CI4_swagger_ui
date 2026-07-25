@@ -9,8 +9,32 @@ use OpenApi\Attributes as OA;
 
 #[OA\Info(
     version: "1.0.0",
-    description: "API documentation for my CodeIgniter 4 project",
-    title: "My CI4 API"
+    description: "Microfinance Management ERP",
+    title: "MFAS v2"
+)]
+#[OA\Server(
+    url: 'http://localhost/',
+    description: 'Local development server'
+)]
+#[OA\SecurityScheme(
+    securityScheme: 'BasicAuth',
+    type: 'http',
+    description: 'App-level credentials, checked by AuthFactory/Basic.php against the servers table.',
+    scheme: 'basic'
+)]
+#[OA\SecurityScheme(
+    securityScheme: 'ApiKeyAuth',
+    type: 'apiKey',
+    description: 'App-level API key, checked by ApiAuthFilter against the same servers row as BasicAuth.',
+    name: 'x-api-key',
+    in: 'header'
+)]
+#[OA\SecurityScheme(
+    securityScheme: 'TokenAuth',
+    type: 'apiKey',
+    description: 'User session token returned by Login. Not required on Login itself - required on every endpoint after that.',
+    name: 'x-token',
+    in: 'header'
 )]
 
 class SwaggerDocGenerator extends BaseController

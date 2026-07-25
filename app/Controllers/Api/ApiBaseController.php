@@ -3,9 +3,12 @@
 namespace App\Controllers\Api;
 
 use App\Libraries\Api\ApiRegistry;
+use App\Libraries\Api\Privilege;
 use CodeIgniter\HTTP\RequestInterface;
 use CodeIgniter\HTTP\ResponseInterface;
 use CodeIgniter\RESTful\ResourceController;
+use Config\Database;
+use Config\Services;
 use Exception;
 use Psr\Log\LoggerInterface;
 
@@ -19,6 +22,12 @@ abstract class ApiBaseController extends ResourceController
     /** @var array Holds Current server details retrieved by the Filter */
     protected array $app;
 
+    /** @var string The {moduleName} URL segment, set by Dispatcher before preProcess()/the action method runs */
+    public string $moduleName = '';
+
+    /** @const string Date format for database consistency */
+    public const DATE_TIME_FORMAT = 'Y-m-d H:i:s';
+
     /**
      * initController runs automatically when a controller is loaded.
      * @throws Exception
@@ -27,7 +36,7 @@ abstract class ApiBaseController extends ResourceController
     {
         parent::initController($request, $response, $logger);
 
-        if ($request->getMethod() !== 'get' && $request->getHeaderLine('encrypted') === '1') {
+        if ($request->getMethod() !== 'GET' && $request->getHeaderLine('encrypted') === '1') {
             $rawInput = $request->getBody();
 
             $privateKeyPath = ROOTPATH . config('Api')->PRIVATE_KEY;
@@ -54,16 +63,28 @@ abstract class ApiBaseController extends ResourceController
         $this->preProcess();
     }
 
-    private function logApiRequest(): void
+    /**
+     * Set a specific key in the internal user data state
+     */
+    public function setUserData(string $key, $value): void
     {
-        $data = [
-            'method' => $this->request->getMethod(),
-            'uri'    => (string)$this->request->getUri(),
-            'ip'     => $this->request->getIPAddress(),
-            'headers'=> $this->request->getHeaders(),
-            'body'   => $this->request->getJSON() ?: $this->request->getVar()
-        ];
-        log_message('debug', "API Request: " . json_encode($data));
+        $this->userData[$key] = $value;
+    }
+
+    /**
+     * Set the entire user data array (used after checkAccess)
+     */
+    public function setAllUserData(array $data): void
+    {
+        $this->userData = $data;
+    }
+
+    /**
+     * Get a specific key from user data
+     */
+    public function getUserData(string $key)
+    {
+        return $this->userData[$key] ?? null;
     }
 
     private function getAuthenticatedUserData(): array
@@ -78,11 +99,16 @@ abstract class ApiBaseController extends ResourceController
 
     /**
      * Handles localization and environment setup.
+     * @throws Exception
      */
     protected function preProcess(): void
     {
-        $lang = $this->getLanguage();
-        service('language')->setLocale($lang); // Set CI4 locale
+        $module = $this->request->getUri()->getSegment(3);
+        $action = $this->getActionMapping($this->request->getMethod());
+
+        if (!Privilege::isPermitted($module, $action)) {
+            throw new \Exception("LBL_PERMISSION_DENIED", 403);
+        }
     }
 
     /**
@@ -96,24 +122,6 @@ abstract class ApiBaseController extends ResourceController
 
         // Use CI4 built-in detection for 'Accept-Language' header
         return $this->request->getLocale();
-    }
-
-    /**
-     * Updates the last activity time and IP in the session table.
-     */
-    public function updateSession(): void
-    {
-        if (empty($this->userData['sid'])) {
-            return;
-        }
-
-        $db = \Config\Database::connect('webservice');
-        $db->table('w_sessions')->where('id', $this->userData['sid'])->update([
-            'changed'     => date('Y-m-d H:i:s'),
-            'ip'          => $this->request->getIPAddress(),
-            'last_method' => $this->request->getUri()->getPath(), // Current URL path
-            'agent'       => substr($this->request->getUserAgent()->getAgentString(), 0, 100)
-        ]);
     }
 
     /**
@@ -145,5 +153,108 @@ abstract class ApiBaseController extends ResourceController
     {
         $log = "ID: " . service('request')->getIPAddress() . " | Data: " . json_encode($data);
         log_message('debug', $log);
+    }
+
+    /**
+     * Update user data in the webservice user table.
+     *
+     * @param array $data New data to update
+     * @return void
+     */
+    public function updateUser(array $data = []): void
+    {
+        // 1. Prepare existing custom_params (decode if string)
+        $currentParams = $this->userData['custom_params'] ?? [];
+        if (is_string($currentParams)) {
+            $currentParams = json_decode($currentParams, true) ?? [];
+        }
+
+        // 2. Always update/truncate User Agent
+        $currentParams['agent'] = substr($this->request->getUserAgent()->getAgentString() ?: '-', 0, 100);
+
+        // 3. Merge custom_params if provided in $data
+        if (isset($data['custom_params']) && is_array($data['custom_params'])) {
+            $currentParams = array_merge($currentParams, $data['custom_params']);
+        }
+        $data['custom_params'] = json_encode($currentParams);
+
+
+        // 4. Handle Preferences Merge
+        if (isset($data['preferences'])) {
+            $currentPrefs = $this->userData['preferences'] ?? [];
+            if (is_string($currentPrefs)) {
+                $currentPrefs = json_decode($currentPrefs, true) ?? [];
+            }
+            $data['preferences'] = json_encode(array_merge($currentPrefs, $data['preferences']));
+        }
+
+        // 5. Handle Auth (Encryption) - requires your own Encrypter setup
+        if (isset($data['auth'])) {
+            $currentAuth = $this->getUserData('auth') ?? [];
+            if (is_string($currentAuth)) {
+                $currentAuth = json_decode($currentAuth, true) ?? [];
+            }
+            $mergedAuth = json_encode(array_merge($currentAuth, $data['auth']));
+            // Use CI4 Encryption Service
+            $encrypter = Services::encrypter();
+            $data['auth'] = base64_encode($encrypter->encrypt($mergedAuth));
+        }
+
+        // 6. Execute Update via CI4 Query Builder
+        $db = Database::connect();
+        $tableName = $this->app['tables']['user'] ?? 'w_yf_api_user';
+        $db->table($tableName)
+            ->where(['id' => $this->userData['id']])
+            ->update($data);
+    }
+
+    /**
+     * Update the current web service session.
+     *
+     * @param array $data Additional data to update in the session table
+     * @return void
+     */
+    public function updateSession(array $data = []): void
+    {
+        if (empty($this->userData['sid'])) {
+            return;
+        }
+
+        $data['changed'] = date(self::DATE_TIME_FORMAT);
+        $data['ip'] = $this->request->getIPAddress();
+
+        $parentIdHeader = $this->request->getHeader('x-parent-id');
+        $data['parent_id'] = $parentIdHeader ? $parentIdHeader->getValue() : 0;
+
+        $data['last_method'] = $this->request->getServer('REQUEST_URI');
+        $data['agent'] = substr($this->request->getUserAgent()->getAgentString() ?: '-', 0, 100);
+
+        Database::connect()
+            ->table($this->app['tables']['session'])
+            ->where(['id' => $this->userData['sid']])
+            ->update($data);
+    }
+
+
+    private function logApiRequest(): void
+    {
+        $data = [
+            'method' => $this->request->getMethod(),
+            'uri'    => (string)$this->request->getUri(),
+            'ip'     => $this->request->getIPAddress(),
+            'headers'=> $this->request->getHeaders(),
+            'body'   => $this->request->getJSON() ?: $this->request->getVar()
+        ];
+        log_message('debug', "API Request: " . json_encode($data));
+    }
+
+    private function getActionMapping(string $method): string
+    {
+        return match (strtolower($method)) {
+            'post'   => 'CreateView',
+            'put'    => 'EditView',
+            'delete' => 'Delete',
+            default  => 'DetailView',
+        };
     }
 }

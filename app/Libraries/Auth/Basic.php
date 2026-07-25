@@ -35,10 +35,16 @@ class Basic extends AbstractAuth
             throw new Exception('Web service - Applications: Unauthorized', 401);
         }
 
-        if (!$this->validatePass($user, $pass)) {
+        if (!$this->isValidPassword($user, $pass)) {
             $this->setAuthHeader($realm);
             throw new Exception('Web service - Applications: Wrong Credentials', 401);
         }
+
+        $this->currentServer['tables'] = [
+            'user'          => 'w_yf_api_user',
+            'session'       => 'w_yf_api_session',
+            'login_history' => 'l_yf_api_login_history'
+        ];
 
         return $this->currentServer;
     }
@@ -46,51 +52,35 @@ class Basic extends AbstractAuth
     /**
      * Validate credentials against the database
      */
-    public function validatePass(string $userName, string $password): bool
+    public function isValidPassword(string $userName, string $password): bool
     {
-        // --- START DUMMY DATA LOGIC ---
-        $DUMMY_USER = 'testapiuser';
-        $DUMMY_PASS = 'password123';
+        $db = Database::connect();
 
-        if ($userName === $DUMMY_USER && $password === $DUMMY_PASS) {
-            $this->currentServer = [
-                'id'       => 1,
-                'name'     => 'Test API App (Dummy Basic Auth)',
-                'type'     => 'WebserviceStandard',
-                'ips'      => '',
-                'api_key'  => 'DUMMY_KEY',
-                'status'   => 1
-            ];
-            return true;
-        }
-        // --- END DUMMY DATA LOGIC ---
+        // CI4 Query Builder
+        $row = $db->table('w_yf_servers')
+            ->where(['name' => $userName, 'status' => 1])
+            ->get()
+            ->getRowArray();
 
-//        $db = Database::connect();
-
-        // CI4 Query Builder (w_#__servers maps to your actual table name)
-//        $row = $db->table('w_servers')
-//            ->where(['name' => $userName, 'status' => 1])
-//            ->get()
-//            ->getRowArray();
-
-//        if ($row) {
-//            // Replicating YetiForce logic: Use your decryption service here
-//            // In CI4, you'd typically use the [Encryption Service](https://codeigniter.com)
+        if ($row) {
+            // Replicating YetiForce logic: Use your decryption service here
+            // In CI4, you'd typically use the [Encryption Service](https://codeigniter.com)
 //            $encrypter = Services::encrypter();
 //            try {
 //                $decryptedPass = $encrypter->decrypt(base64_decode($row['pass']));
 //                $status = ($password === $decryptedPass);
 //            } catch (Exception $e) {
-//                // If using simple string comparison
-//                $status = ($password === $row['pass']);
+                // If using simple string comparison
+            // TODO: Implement encrypted password validation
+                $status = ($password === $row['pass']);
 //            }
-//
-//            if ($status) {
-//                $row['id'] = (int)$row['id'];
-//                $this->currentServer = $row;
-//            }
-//            return $status;
-//        }
+
+            if ($status) {
+                $row['id'] = (int)$row['id'];
+                $this->currentServer = $row;
+            }
+            return $status;
+        }
 
         return false;
     }

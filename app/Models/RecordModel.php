@@ -3,10 +3,13 @@
 namespace App\Models;
 
 use App\Mfas\Entities\RecordEntity;
+use App\Models\Traits\HasAccessTrait;
 use CodeIgniter\Model;
 
 class RecordModel extends Model
 {
+    use HasAccessTrait; // Inject the generator logic
+
     protected $table      = 'vtiger_crmentity'; // Default base table
     protected $primaryKey = 'crmid';
     protected $returnType = RecordEntity::class;
