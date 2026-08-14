@@ -92,3 +92,11 @@ public/
 Screen Shot Below
 
 ![img.png](img.png)
+
+Login Process:
+Summary of Data Flow:
+1. Filter calls AuthFactory.
+2. AuthFactory returns App/Server info (stored in ApiRegistry::$app).
+3. Filter checks for X-TOKEN header. If found, it finds the User (stored in ApiRegistry::$userData).
+4. Dispatcher pushes ApiRegistry into the Action Handler and initializes AppUser.
+5. Action Handler executes logic.

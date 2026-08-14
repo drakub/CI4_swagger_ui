@@ -17,11 +17,8 @@ class AppUser
     private static $existsCache;
 
     public $privileges = [];
-    public $userData = []; // To store user_info
+    public $userData = [];
 
-    /**
-     * Get current user Id.
-     */
     public static function getCurrentUserId(): ?int
     {
         return static::$currentUserId;
@@ -36,13 +33,12 @@ class AppUser
         if (!static::isExists($userId, false)) {
             throw new Exception('User does not exist: ' . $userId, 404);
         }
-        static::$currentUserId = (int)$userId;
+        static::$currentUserId = (int) $userId;
         static::$currentUserCache = false; // Reset cache when user changes
     }
 
     /**
      * Get current user model.
-     * checks cache, then session, then loads via getUserModel
      */
     public static function getCurrentUserModel(): AppUser|false
     {
@@ -51,9 +47,10 @@ class AppUser
         }
 
         if (!static::$currentUserId) {
-            $session = session();
-            log_message('debug', 'Session User ID: ' . $session->get('authenticated_user_id'));
-            static::$currentUserId = (int)$session->get('authenticated_user_id');
+            $sessionUserId = (int) session()->get('authenticated_user_id');
+            if ($sessionUserId) {
+                static::$currentUserId = $sessionUserId;
+            }
         }
 
         if (static::$currentUserId) {
@@ -74,107 +71,156 @@ class AppUser
 
         $userModel = new self();
         if ($userId) {
-            $privilegeData = static::getPrivilegesFile($userId);
-
-            // Load the generated PHP privilege file
             $privData = static::getPrivilegesFile($userId);
 
-            // Map keys to match the methods above
+            $details = $privData['user_info'] ?? [];
+            $details['record_id'] = $userId;
+            $details['roleid']    = $privData['roleid'] ?? null;
+            $details['is_admin']  = $privData['is_admin'] ?? false;
+
             $userModel->privileges = [
-                'details'          => $privData['user_info'] ?? [],
-                'profiles'         => $privData['profiles'] ?? [],
-                'groups'           => $privData['groups'] ?? [],
-                'parent_roles'     => $privData['parent_roles'] ?? [],
-                'parent_role_seq'  => $privData['parent_role_seq'] ?? '',
-                'displayName'      => ($privData['user_info']['first_name'] ?? '') . ' ' . ($privData['user_info']['last_name'] ?? ''),
+                'details'                   => $details,
+                'profiles'                  => $privData['profiles'] ?? [],
+                'groups'                    => $privData['groups'] ?? [],
+                'profile_tabs_permission'   => $privData['profile_tabs_permission'] ?? [],
+                'profile_action_permission' => $privData['profile_action_permission'] ?? [],
+                'parent_roles'              => $privData['parent_roles'] ?? [],
+                'parent_role_seq'           => $privData['parent_role_seq'] ?? '',
+                'displayName'               => trim(($details['first_name'] ?? '') . ' ' . ($details['last_name'] ?? '')),
             ];
 
-            // Ensure record_id is set for getId()
-            $userModel->privileges['details']['record_id'] = $userId;
-            $userModel->privileges['details']['is_admin'] = $privData['is_admin'] ?? false;
-
-//            $userModel->privileges = $privilegeData['_privileges'] ?? [];
-//            $userModel->userData = $privilegeData['user_info'] ?? [];
             static::$userModelCache[$userId] = $userModel;
         }
         return $userModel;
     }
 
-    /**
-     * Get base privileges from file by id.
-     * Replicates the extraction of variables defined in the required file.
-     */
+    protected static function computePrivileges(int $userId): array
+    {
+        $user = (new UserModel())
+            ->select('id, user_name, first_name, last_name, email1, status, is_admin')
+            ->where('id', $userId)
+            ->first();
+
+        if (!$user) {
+            return [];
+        }
+
+        $db = Database::connect();
+
+        $roleRow = $db->table('vtiger_user2role')
+            ->select('roleid')
+            ->where('userid', $userId)
+            ->get()->getRowArray();
+
+        $valueMap = [
+            'id'        => $userId,
+            'is_admin'  => $user['is_admin'] === 'on',
+            'user_info' => $user,
+            'roleid'    => $roleRow['roleid'] ?? null,
+        ];
+
+        if ($valueMap['is_admin']) {
+            return $valueMap;
+        }
+
+        $valueMap['groups'] = array_column(
+            $db->table('user_groups')->select('group_id')->where('user_id', $userId)->get()->getResultArray(),
+            'group_id'
+        );
+
+        if (empty($roleRow['roleid'])) {
+            $valueMap['profiles'] = [];
+            $valueMap['profile_tabs_permission'] = [];
+            $valueMap['profile_action_permission'] = [];
+            return $valueMap;
+        }
+
+        $profileIds = array_column(
+            $db->table('role_profiles')->select('profile_id')->where('role_id', $roleRow['roleid'])->get()->getResultArray(),
+            'profile_id'
+        );
+
+        $mergedTabs = [];
+        $mergedActions = [];
+        foreach ($profileIds as $profileId) {
+            $perms = static::computeProfilePermissions((int) $profileId);
+            $mergedTabs += $perms['tabs']; // union of module keys - value is always 0 (allowed), so no conflict on overlap
+            foreach ($perms['actions'] as $module => $moduleActions) {
+                $mergedActions[$module] = ($mergedActions[$module] ?? []) + $moduleActions;
+            }
+        }
+
+        $valueMap['profiles'] = $profileIds;
+        $valueMap['profile_tabs_permission'] = $mergedTabs;
+        $valueMap['profile_action_permission'] = $mergedActions;
+
+        return $valueMap;
+    }
+
+    protected static function computeProfilePermissions(int $profileId): array
+    {
+        $cache = Services::cache();
+        $version = $cache->get('permissions_version') ?: 1;
+        $cacheKey = "profile_perms_v{$version}_{$profileId}";
+
+        if ($cached = $cache->get($cacheKey)) {
+            return $cached;
+        }
+
+        $db = Database::connect();
+        $rows = $db->table('profile_permissions')->where('profile_id', $profileId)->where('allowed', 1)->get()->getResultArray();
+
+        $tabs = [];
+        $actions = [];
+        foreach ($rows as $row) {
+            $tabs[$row['module_key']] = 0;
+            $actions[$row['module_key']][$row['action']] = 0;
+        }
+
+        $result = ['tabs' => $tabs, 'actions' => $actions];
+        $cache->save($cacheKey, $result, 3600);
+        return $result;
+    }
+
     public static function getPrivilegesFile($userId)
     {
         if (isset(static::$userPrivilegesCache[$userId])) {
             return static::$userPrivilegesCache[$userId];
         }
 
-        // Adjust path to your writable or storage directory
-        $file = WRITEPATH . "user_privileges/user_privileges_{$userId}.php";
+        $cache = Services::cache();
+        $version = $cache->get('permissions_version') ?: 1;
+        $cacheKey = "user_privileges_v{$version}_{$userId}";
 
-        if (!file_exists($file)) {
-            return [];
+        if ($cached = $cache->get($cacheKey)) {
+            static::$userPrivilegesCache[$userId] = $cached;
+            return $cached;
         }
 
-        $privileges = require $file;
-        $valueMap = [
-            'id' => $userId,
-            'is_admin' => (bool)($is_admin ?? false),
-            'user_info' => $user_info ?? [],
-            '_privileges' => $privileges,
-        ];
+        $valueMap = static::computePrivileges($userId);
 
-        if (!$valueMap['is_admin']) {
-            $valueMap['roleid'] = $current_user_roles ?? '';
-            $valueMap['parent_role_seq'] = $current_user_parent_role_seq ?? '';
-            $valueMap['profiles'] = $current_user_profiles ?? [];
-            $valueMap['groups'] = $current_user_groups ?? [];
-
-            $sharingPrivileges = static::getSharingFile($userId);
-            $valueMap['defaultOrgSharingPermission'] = $sharingPrivileges['defOrgShare'] ?? [];
-            $valueMap['related_module_share'] = $sharingPrivileges['relatedModuleShare'] ?? [];
-        }
-
+        $cache->save($cacheKey, $valueMap, 3600);
         static::$userPrivilegesCache[$userId] = $valueMap;
+
         return $valueMap;
     }
 
     /**
-     * Get sharing privileges from file.
-     */
-    public static function getSharingFile($userId)
-    {
-        if (isset(static::$userSharingCache[$userId])) {
-            return static::$userSharingCache[$userId];
-        }
-
-        $file = WRITEPATH . "user_privileges/sharing_privileges_{$userId}.php";
-        if (!file_exists($file)) {
-            return null;
-        }
-
-        $sharingPrivileges = require $file;
-        static::$userSharingCache[$userId] = $sharingPrivileges;
-
-        return $sharingPrivileges;
-    }
-
-    /**
-     * Clear user cache.
+     * Clears cached privilege data.
      */
     public static function clearCache($userId = false): void
     {
+        $cache = Services::cache();
+
         if ($userId) {
-            unset(
-                static::$userPrivilegesCache[$userId],
-                static::$userSharingCache[$userId],
-                static::$userModelCache[$userId]
-            );
-            if (static::$currentUserId === (int)$userId) {
+            $version = $cache->get('permissions_version') ?: 1;
+            $cache->delete("user_privileges_v{$version}_{$userId}");
+            unset(static::$userPrivilegesCache[$userId], static::$userSharingCache[$userId], static::$userModelCache[$userId]);
+            if (static::$currentUserId === (int) $userId) {
                 static::$currentUserCache = false;
             }
         } else {
+            $cache->save('permissions_version', ($cache->get('permissions_version') ?: 1) + 1, 0);
             static::$userPrivilegesCache = static::$userSharingCache = static::$userModelCache = [];
             static::$currentUserCache = false;
         }
@@ -192,7 +238,7 @@ class AppUser
 
     public function getDetail($name)
     {
-        return $this->userData[$name] ?? null;
+        return $this->privileges['details'][$name] ?? null;
     }
 
     public function getDetails()
@@ -200,7 +246,8 @@ class AppUser
         return $this->privileges['details'] ?? null;
     }
 
-    public function getProfiles()
+    /** Array of profile ids linked to this user's role - a role can have many. */
+    public function getProfiles(): array
     {
         return $this->privileges['profiles'] ?? [];
     }
@@ -210,6 +257,7 @@ class AppUser
         return $this->privileges['groups'] ?? [];
     }
 
+    /** A user has exactly one role. */
     public function getRole()
     {
         return $this->privileges['details']['roleid'] ?? '';
@@ -258,6 +306,7 @@ class AppUser
 
     /**
      * Check if user exists in the database.
+     * status is the string 'Active'/'Inactive', not an integer.
      */
     public static function isExists(int $userId, bool $active = true): bool
     {
@@ -272,7 +321,7 @@ class AppUser
         $userModel->setTable('vtiger_users');
         $query = $userModel->where('id', $userId);
         if ($active) {
-            $query->where('status', 1);
+            $query->where('status', 'Active');
         }
 
         $exists = $query->countAllResults() > 0;
@@ -280,26 +329,6 @@ class AppUser
         static::$existsCache[$cacheKey][$userId] = $exists;
 
         return $exists;
-    }
-
-    /**
-     * Get real current user Id (handles impersonation/base user logic).
-     */
-    public static function getCurrentUserRealId()
-    {
-        if (static::$currentUserRealId) {
-            return static::$currentUserRealId;
-        }
-
-        $session = session();
-        if ($session->has('baseUserId')) {
-            $id = $session->get('baseUserId');
-        } else {
-            $id = static::getCurrentUserId();
-        }
-
-        static::$currentUserRealId = $id;
-        return $id;
     }
 
     /**
@@ -315,13 +344,13 @@ class AppUser
             ->get()
             ->getRow();
 
-        return $admin ? (int)$admin->id : 1;
+        return $admin ? (int) $admin->id : 1;
     }
 
     public static function getUserIdByName(string $name): ?int
     {
         $cache = Services::cache();
-        $cacheKey = "UserIdByName_$name";
+        $cacheKey = "UserIdByName_" . md5($name);
 
         if ($cached = $cache->get($cacheKey)) {
             return $cached;
@@ -334,34 +363,10 @@ class AppUser
             ->get()
             ->getRow();
 
-        $userId = $row ? (int)$row->id : null;
-        $cache->save($cacheKey, $userId, 3600); // Cache for 1 hour
+        $userId = $row ? (int) $row->id : null;
+        $cache->save($cacheKey, $userId, 3600);
 
         return $userId;
-    }
-
-    public function getImage(): array
-    {
-        $cache = Services::cache();
-        $cacheKey = "UserImageById_" . $this->getId();
-
-        if ($cached = $cache->get($cacheKey)) {
-            return $cached;
-        }
-
-        $imageJson = $this->getDetail('imagename');
-        $image = json_decode($imageJson, true);
-
-        if (empty($image) || !($imageData = current($image))) {
-            return [];
-        }
-
-        // Adjust paths for CI4 (FCPATH is the public folder)
-        $imageData['path'] = FCPATH . $imageData['path'];
-        $imageData['url'] = "file/download?module=Users&record={$this->getId()}&key={$imageData['key']}";
-
-        $cache->save($cacheKey, $imageData, 3600);
-        return $imageData;
     }
 
     /**
@@ -410,23 +415,11 @@ class AppUser
     }
 
     /**
-     * Static helper to get image by ID.
-     */
-    public static function getImageById(int $userId): array
-    {
-        $userModel = static::getUserModel($userId);
-        return $userModel ? $userModel->getImage() : [];
-    }
-
-    /**
      * Check if a password exists in the user's password history.
-     * Replicates YetiForce 'l_#__userpass_history' check.
      */
     public static function checkPreviousPassword(int $userId, string $password): bool
     {
-        $db = Database::connect('log'); // Usually stored in log database
-
-        // Note: You should use the same hashing logic as your main Auth
+        $db = Database::connect('log');
         $hashedPassword = hash('sha256', $password);
 
         return $db->table('l_userpass_history')

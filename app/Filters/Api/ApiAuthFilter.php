@@ -118,7 +118,7 @@ class ApiAuthFilter implements FilterInterface
 
         ApiRegistry::$userData = $user;
 
-        AppUser::setCurrentUserId((int) $user['id']);
+        AppUser::setCurrentUserId((int) $user['user_id']);
 
         $db->table($sessionTable)->where('id', $token)->update([
             'changed' => date('Y-m-d H:i:s'),

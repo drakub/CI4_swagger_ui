@@ -35,7 +35,7 @@ class Dispatcher extends ApiBaseController
             $handler->userData   = ApiRegistry::$userData ?? [];
             $handler->moduleName = $module; // lets generic BaseModule/BaseAction handlers know which module was requested
             if (!empty($handler->userData['id'])) {
-                AppUser::setCurrentUserId($handler->userData['id']);
+                AppUser::setCurrentUserId($handler->userData['user_id']);
             }
             $handler->setAllUserData(ApiRegistry::$userData ?? []);
 
