@@ -1,4 +1,12 @@
 <?php
+/**
+ * Authenticates a user by username/password, issues a session token, and records login history.
+ *
+ * @package   MFAS
+ * @copyright Copyright (c) 2026 Draku Job. All rights reserved.
+ * @license   Proprietary - not licensed for redistribution
+ * @author    Job Draku <jobdraku497@gmail.com>
+ */
 
 namespace App\Controllers\Api\Standard\Users;
 
@@ -78,10 +86,8 @@ class Login extends ApiBaseController
     )]
     public function post()
     {
-        // 1. Validate Credentials
         $this->checkAccess();
 
-        // 2. 2FA Check
         if ($this->currentUser['login_method'] === 'PLL_PASSWORD_2FA' && ($response = $this->twoFactorAuth())) {
             $res = service('response');
             $res->setStatusCode(412);
@@ -96,18 +102,16 @@ class Login extends ApiBaseController
             exit;
         }
 
-        // 3. Save Session & Logs
         $this->saveData();
 
-        // 4. Return Data to Dispatcher (which wraps it in status: 1)
         return $this->returnData();
     }
 
     /**
      * Update user session.
-     * Replicates YetiForce createSession logic for CI4.
      *
      * @return void
+     * @throws RandomException
      */
     protected function createSession(): void
     {
@@ -132,15 +136,15 @@ class Login extends ApiBaseController
         $tableName = $this->app['tables']['session']; // Injected from Dispatcher/Registry
 
         $db->table($tableName)->insert([
-            'id'          => $this->getUserData('sid'),
-            'user_id'     => $this->getUserData('id'),
-            'created'     => date('Y-m-d H:i:s'),
-            'changed'     => date('Y-m-d H:i:s'),
-            'language'    => $this->getUserData('language'),
-            'params'      => json_encode($params),
-            'ip'          => $this->request->getIPAddress(),
-            'last_method' => $this->request->getServer('REQUEST_URI'),
-            'agent'       => substr($this->request->getUserAgent()->getAgentString() ?: '-', 0, 100),
+            'sid'           => $this->getUserData('sid'),
+            'user_id'       => $this->getUserData('id'),
+            'createdon'     => date('Y-m-d H:i:s'),
+            'changedon'     => date('Y-m-d H:i:s'),
+            'language'      => $this->getUserData('language'),
+            'custom_params' => json_encode($params),
+            'client_ip'     => $this->request->getIPAddress(),
+            'last_method'   => $this->request->getServer('REQUEST_URI'),
+            'client_agent'  => substr($this->request->getUserAgent()->getAgentString() ?: '-', 0, 100),
         ]);
     }
 
@@ -153,10 +157,8 @@ class Login extends ApiBaseController
      */
     protected function checkAccess(): void
     {
-        // 1. Setup DB and Query
         $db = Database::connect();
-        // Assuming $this->app['tables']['user'] was injected by the Dispatcher via Registry
-        $tableName = $this->app['tables']['user'] ?? 'w_yf_api_user';
+        $tableName = $this->app['tables']['user'];
 
         $userData = $db->table($tableName)
             ->where([
@@ -166,18 +168,13 @@ class Login extends ApiBaseController
             ->get()
             ->getRowArray();
 
-        // 2. Handle User Not Found
         $passwordRaw = $this->request->getJSONVar('password') ?? '';
         if (!$userData) {
             $this->saveLoginHistory(['status' => 'ERR_USER_NOT_FOUND']);
-
-            // Anti-timing attack: verify against an empty string/hash
             password_verify($passwordRaw, '');
-
             throw new Exception('Invalid data access', 401);
         }
 
-        // 3. Set User Data in context (Internal state)
         $this->currentUser = $userData;
         $this->currentUser['type'] = (int)$userData['type'];
         $this->currentUser['custom_params'] = [
@@ -185,8 +182,7 @@ class Login extends ApiBaseController
         ];
         $this->setAllUserData($this->currentUser);
 
-        // 4. Verify Password
-        // In CI4, password_verify is the standard for hashes.
+
         if (!password_verify($passwordRaw, $userData['password'])) {
             $this->updateUser([
                 'custom_params' => json_encode([
@@ -228,9 +224,7 @@ class Login extends ApiBaseController
      */
     protected function returnData(): array
     {
-        // Use the library to get the current user context
         AppUser::setCurrentUserId($this->getUserData('user_id'));
-        $userModel = AppUser::getCurrentUserModel();
         return [
             'token'         => $this->currentUser['sid'],
             'name'          => $this->currentUser['user_name'],

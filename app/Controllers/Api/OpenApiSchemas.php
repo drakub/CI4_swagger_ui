@@ -1,4 +1,13 @@
 <?php
+/**
+ * Documentation-only class holding shared OpenAPI schema components
+ * (e.g. the common error response shape) referenced via $ref across every endpoint.
+ *
+ * @package   MFAS
+ * @copyright Copyright (c) 2026 Draku Job. All rights reserved.
+ * @license   Proprietary - not licensed for redistribution
+ * @author    Job Draku <jobdraku497@gmail.com>
+ */
 
 namespace App\Controllers\Api;
 

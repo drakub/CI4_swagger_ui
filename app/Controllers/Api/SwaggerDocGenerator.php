@@ -1,4 +1,12 @@
 <?php
+/**
+ * Generates and serves the OpenAPI specification and the Swagger UI documentation page.
+ *
+ * @package   MFAS
+ * @copyright Copyright (c) 2026 Draku Job. All rights reserved.
+ * @license   Proprietary - not licensed for redistribution
+ * @author    Job Draku <jobdraku497@gmail.com>
+ */
 
 namespace App\Controllers\Api;
 

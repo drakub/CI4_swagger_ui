@@ -1,4 +1,12 @@
 <?php
+/**
+ * Routes {container}/{module}/{action} URLs to the matching handler class, with generic BaseModule/BaseAction fallbacks for modules without a dedicated action.
+ *
+ * @package   MFAS
+ * @copyright Copyright (c) 2026 Draku Job. All rights reserved.
+ * @license   Proprietary - not licensed for redistribution
+ * @author    Job Draku <jobdraku497@gmail.com>
+ */
 
 namespace App\Controllers\Api\Standard;
 
@@ -6,10 +14,7 @@ use App\Controllers\Api\ApiBaseController;
 use App\Libraries\Api\ApiRegistry;
 use App\Libraries\AppUser;
 
-/**
- * Master Dispatcher Controller
- * Replicates dynamic mapping: Api\{Type}\{Module}\{Action}
- */
+
 class Dispatcher extends ApiBaseController
 {
     /**

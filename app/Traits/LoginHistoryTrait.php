@@ -17,14 +17,14 @@ trait LoginHistoryTrait
         $db = Database::connect();
 
         // table name from your app config/registry
-        $tableName = $this->app['tables']['login_history'] ?? 'l_yf_api_login_history';
+        $tableName = $this->app['tables']['login_history'] ?? 'mfas_api_login_history';
 
         $db->table($tableName)->insert([
             'user_name' => $this->request->getJSONVar('username') ?? 'unknown',
-            'time' => date('Y-m-d H:i:s'),
-            'ip' => $this->request->getIPAddress(),
+            'login_time' => date('Y-m-d H:i:s'),
+            'client_ip' => $this->request->getIPAddress(),
             'status' => $params['status'],
-            'agent' => substr($this->request->getUserAgent()->getAgentString() ?: '-', 0, 255),
+            'client_agent' => substr($this->request->getUserAgent()->getAgentString() ?: '-', 0, 255),
             'user_id' => $this->getUserData('id') ?? 0,
         ]);
     }

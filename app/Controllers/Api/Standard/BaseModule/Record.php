@@ -1,4 +1,12 @@
 <?php
+/**
+ * Generic single/list record fetch - the fallback Dispatcher uses for any module without its own dedicated Record action.
+ *
+ * @package   MFAS
+ * @copyright Copyright (c) 2026 Draku Job. All rights reserved.
+ * @license   Proprietary - not licensed for redistribution
+ * @author    Job Draku <jobdraku497@gmail.com>
+ */
 
 namespace App\Controllers\Api\Standard\BaseModule;
 

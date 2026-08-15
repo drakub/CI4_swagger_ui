@@ -36,14 +36,14 @@ class SessionFilter implements FilterInterface
         }
 
         // 2. Lookup session and associated user
-        $db = Database::connect('webservice');
-        $sessionTable = ApiRegistry::$app['tables']['session'] ?? 'w_tokens_session';
-        $userTable    = ApiRegistry::$app['tables']['user'] ?? 'w_tokens_users';
+        $db = Database::connect();
+        $sessionTable = ApiRegistry::$app['tables']['session'];
+        $userTable    = ApiRegistry::$app['tables']['user'];
 
         $sessionData = $db->table($sessionTable)
-            ->select("$sessionTable.*, $userTable.*, $sessionTable.id as sid")
+            ->select("$sessionTable.*, $userTable.*, $sessionTable.sid")
             ->join($userTable, "$userTable.id = $sessionTable.user_id")
-            ->where("$sessionTable.id", $token)
+            ->where("$sessionTable.sid", $token)
             ->get()
             ->getRowArray();
 
@@ -60,7 +60,7 @@ class SessionFilter implements FilterInterface
         $lastActivity = strtotime($sessionData['changed']);
 
         if ((time() - $lastActivity) > $sessionLifetime) {
-            $db->table($sessionTable)->where('id', $token)->delete();
+            $db->table($sessionTable)->where('sid', $token)->delete();
             return $this->failResponse('LBL_AUTHENTICATION_ERROR (Session Expired)', 401);
         }
 
@@ -69,7 +69,7 @@ class SessionFilter implements FilterInterface
 
         // Update the session "changed" time to prevent premature timeout
         $db->table($sessionTable)
-            ->where('id', $token)
+            ->where('sid', $token)
             ->update(['changed' => date('Y-m-d H:i:s')]);
     }
 

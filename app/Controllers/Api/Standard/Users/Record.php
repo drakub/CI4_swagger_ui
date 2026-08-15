@@ -1,4 +1,12 @@
 <?php
+/**
+ * Fetches a single Users record by id.
+ *
+ * @package   MFAS
+ * @copyright Copyright (c) 2026 Draku Job. All rights reserved.
+ * @license   Proprietary - not licensed for redistribution
+ * @author    Job Draku <jobdraku497@gmail.com>
+ */
 
 namespace App\Controllers\Api\Standard\Users;
 
@@ -13,15 +21,12 @@ class Record extends ApiBaseController
 {
     use ResponseTrait;
 
-    public array $allowedMethod = ['GET'];
-    public array $allowedHeaders = ['x-fields', 'x-raw-data'];
-
     protected array $selectableFields = [
         'first_name', 'last_name', 'email1',
-        'roleid', 'status', 'is_admin', 'user_name',
+        'role_id', 'status', 'is_admin', 'user_name',
     ];
 
-    protected array $defaultAdminFields = ['first_name', 'last_name', 'roleid', 'email1', 'status'];
+    protected array $defaultAdminFields = ['first_name', 'last_name', 'role_id', 'email1', 'status'];
 
     protected bool $isAdmin = false;
 
@@ -112,20 +117,16 @@ class Record extends ApiBaseController
             throw new Exception('A valid ?id= is required', 400);
         }
 
-        $model = (new UserModel())
-            ->select('vtiger_users.id, vtiger_users.first_name, vtiger_users.last_name, vtiger_users.user_name')
-            ->join('vtiger_user2role', 'vtiger_user2role.userid = vtiger_users.id', 'left');
-
+        $baseFields = ['user_id', 'first_name', 'last_name', 'user_name'];
 
         $fields = [];
         if ($this->isAdmin) {
             $fields = $this->resolveRequestedFields();
-            foreach ($fields as $field) {
-                $model->select($this->qualifyColumn($field));
-            }
         }
 
-        $row = $model->where('vtiger_users.id', (int) $id)->first();
+        $model = (new UserModel())->select(implode(', ', array_unique(array_merge($baseFields, $fields))));
+
+        $row = $model->where('user_id', (int) $id)->first();
 
         if (!$row) {
             throw new Exception('Record not found', 404);
@@ -162,15 +163,10 @@ class Record extends ApiBaseController
         return array_values(array_intersect($decoded, $this->selectableFields));
     }
 
-    protected function qualifyColumn(string $field): string
-    {
-        return $field === 'roleid' ? 'vtiger_user2role.roleid' : "vtiger_users.{$field}";
-    }
-
     protected function buildRecord(array $row, array $fields): array
     {
         $record = [
-            'id'          => $row['id'],
+            'id'          => $row['user_id'],
             'recordLabel' => $this->userLabel($row),
         ];
 
@@ -188,6 +184,6 @@ class Record extends ApiBaseController
     protected function userLabel(array $row): string
     {
         $name = trim(($row['first_name'] ?? '') . ' ' . ($row['last_name'] ?? ''));
-        return $name !== '' ? $name : ($row['user_name'] ?? ('User #' . $row['id']));
+        return $name !== '' ? $name : ($row['user_name'] ?? ('User #' . $row['user_id']));
     }
 }

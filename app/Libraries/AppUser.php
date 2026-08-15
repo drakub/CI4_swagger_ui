@@ -1,4 +1,16 @@
 <?php
+/**
+ * Core user identity and permission resolution.
+ *
+ * Resolves the current authenticated user, computes their effective
+ * permissions (role -> profile -> module/action grants), and caches
+ * the result.
+ *
+ * @package   MFAS
+ * @copyright Copyright (c) 2026 Draku Job. All rights reserved.
+ * @license   Proprietary - not licensed for redistribution
+ * @author    Job Draku <jobdraku497@gmail.com>
+ */
 
 namespace App\Libraries;
 
@@ -86,7 +98,7 @@ class AppUser
                 'profile_action_permission' => $privData['profile_action_permission'] ?? [],
                 'parent_roles'              => $privData['parent_roles'] ?? [],
                 'parent_role_seq'           => $privData['parent_role_seq'] ?? '',
-                'displayName'               => trim(($details['first_name'] ?? '') . ' ' . ($details['last_name'] ?? '')),
+                'displayName'               => trim((new AppUser)->getDisplayName($details)),
             ];
 
             static::$userModelCache[$userId] = $userModel;
@@ -97,38 +109,32 @@ class AppUser
     protected static function computePrivileges(int $userId): array
     {
         $user = (new UserModel())
-            ->select('id, user_name, first_name, last_name, email1, status, is_admin')
-            ->where('id', $userId)
+            ->select('user_id, user_name, first_name, last_name, email1, status, is_admin, role_id')
+            ->where('user_id', $userId)
             ->first();
 
         if (!$user) {
             return [];
         }
 
-        $db = Database::connect();
-
-        $roleRow = $db->table('vtiger_user2role')
-            ->select('roleid')
-            ->where('userid', $userId)
-            ->get()->getRowArray();
-
         $valueMap = [
             'id'        => $userId,
-            'is_admin'  => $user['is_admin'] === 'on',
+            'is_admin'  => strtolower((string) $user['is_admin']) === 'on', // confirmed mixed-case data - exact match was silently failing
             'user_info' => $user,
-            'roleid'    => $roleRow['roleid'] ?? null,
+            'roleid'    => $user['role_id'] ?? null,
         ];
 
         if ($valueMap['is_admin']) {
             return $valueMap;
         }
 
+        $db = Database::connect();
         $valueMap['groups'] = array_column(
-            $db->table('user_groups')->select('group_id')->where('user_id', $userId)->get()->getResultArray(),
+            $db->table('mfas_user_groups')->select('group_id')->where('user_id', $userId)->get()->getResultArray(),
             'group_id'
         );
 
-        if (empty($roleRow['roleid'])) {
+        if (empty($valueMap['roleid'])) {
             $valueMap['profiles'] = [];
             $valueMap['profile_tabs_permission'] = [];
             $valueMap['profile_action_permission'] = [];
@@ -136,15 +142,15 @@ class AppUser
         }
 
         $profileIds = array_column(
-            $db->table('role_profiles')->select('profile_id')->where('role_id', $roleRow['roleid'])->get()->getResultArray(),
-            'profile_id'
+            $db->table('mfas_role_profile')->select('profileid')->where('roleid', $user['role_id'])->get()->getResultArray(),
+            'profileid'
         );
 
         $mergedTabs = [];
         $mergedActions = [];
         foreach ($profileIds as $profileId) {
             $perms = static::computeProfilePermissions((int) $profileId);
-            $mergedTabs += $perms['tabs']; // union of module keys - value is always 0 (allowed), so no conflict on overlap
+            $mergedTabs += $perms['tabs'];
             foreach ($perms['actions'] as $module => $moduleActions) {
                 $mergedActions[$module] = ($mergedActions[$module] ?? []) + $moduleActions;
             }
@@ -168,13 +174,14 @@ class AppUser
         }
 
         $db = Database::connect();
-        $rows = $db->table('profile_permissions')->where('profile_id', $profileId)->where('allowed', 1)->get()->getResultArray();
+        $rows = $db->table('mfas_profile_permissions')
+            ->where('profile_id', $profileId)->where('allowed', 1)->get()->getResultArray();
 
         $tabs = [];
         $actions = [];
         foreach ($rows as $row) {
-            $tabs[$row['module_key']] = 0;
-            $actions[$row['module_key']][$row['action']] = 0;
+            $tabs[$row['module_id']] = 0;
+            $actions[$row['module_id']][$row['activity_id']] = 0;
         }
 
         $result = ['tabs' => $tabs, 'actions' => $actions];
@@ -317,9 +324,9 @@ class AppUser
             return static::$existsCache[$cacheKey][$userId];
         }
 
+        // No setTable() needed - UserModel already defaults to mfas_users.
         $userModel = new UserModel();
-        $userModel->setTable('vtiger_users');
-        $query = $userModel->where('id', $userId);
+        $query = $userModel->where('user_id', $userId);
         if ($active) {
             $query->where('status', 'Active');
         }
@@ -337,14 +344,20 @@ class AppUser
     public static function getActiveAdminId()
     {
         $db = Database::connect();
-        $admin = $db->table('vtiger_users')
-            ->select('id')
-            ->where(['is_admin' => 'on', 'status' => 'Active'])
-            ->orderBy('id', 'ASC')
+        $rows = $db->table('mfas_users')
+            ->select('user_id, is_admin')
+            ->where('status', 'Active')
+            ->orderBy('user_id', 'ASC')
             ->get()
-            ->getRow();
+            ->getResultArray();
 
-        return $admin ? (int) $admin->id : 1;
+        foreach ($rows as $row) {
+            if (strtolower((string) $row['is_admin']) === 'on') {
+                return (int) $row['user_id'];
+            }
+        }
+
+        return 1;
     }
 
     public static function getUserIdByName(string $name): ?int
@@ -357,13 +370,15 @@ class AppUser
         }
 
         $db = Database::connect();
-        $row = $db->table('vtiger_users')
-            ->select('id')
+        $row = $db->table('mfas_users')
+            ->select('user_id')
             ->where('user_name', $name)
             ->get()
             ->getRow();
 
-        $userId = $row ? (int) $row->id : null;
+        // select('user_id') returns a property named user_id, not id -
+        // $row->id was always null, silently.
+        $userId = $row ? (int) $row->user_id : null;
         $cache->save($cacheKey, $userId, 3600);
 
         return $userId;
@@ -405,13 +420,19 @@ class AppUser
         }
 
         $db = Database::connect();
-        $count = $db->table('vtiger_users')
+        $count = $db->table('mfas_users')
             ->where('status', 'Active')
-            ->where('id !=', 1)
+            ->where('user_id !=', 1)
             ->countAllResults();
 
         $cache->save('NumberOfUsersCount', $count, 3600);
         return $count;
+    }
+
+    public function getDisplayName(array $row): string
+    {
+        $name = trim(($row['first_name'] ?? '') . ' ' . ($row['last_name'] ?? ''));
+        return $name !== '' ? $name : ($row['user_name'] ?? ('User #' . ($row['record_id'] ?? '')));
     }
 
     /**

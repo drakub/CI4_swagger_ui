@@ -1,4 +1,13 @@
 <?php
+/**
+ * Shared base controller for every API action - request/response wiring, permission preflight,
+ * and common response helpers.
+ *
+ * @package   MFAS
+ * @copyright Copyright (c) 2026 Draku Job. All rights reserved.
+ * @license   Proprietary - not licensed for redistribution
+ * @author    Job Draku <jobdraku497@gmail.com>
+ */
 
 namespace App\Controllers\Api;
 
@@ -36,30 +45,13 @@ abstract class ApiBaseController extends ResourceController
     {
         parent::initController($request, $response, $logger);
 
-        if ($request->getMethod() !== 'GET' && $request->getHeaderLine('encrypted') === '1') {
-            $rawInput = $request->getBody();
-
-            $privateKeyPath = ROOTPATH . config('Api')->PRIVATE_KEY;
-            $privateKey = openssl_pkey_get_private('file://' . $privateKeyPath);
-
-            if (openssl_private_decrypt($rawInput, $decrypted, $privateKey, OPENSSL_PKCS1_OAEP_PADDING)) {
-                // Overwrite the request body with decrypted data
-                $request->setBody($decrypted);
-            } else {
-                throw new Exception('Decryption failed', 400);
-            }
-        }
-
-        // Fetch data from our static Registry
         $this->app      = ApiRegistry::$app;
         $this->userData = ApiRegistry::$userData;
 
-        // Log request if enabled (Replaces debugRequest)
         if (config('App')->apiLogAllRequests) {
             $this->logApiRequest();
         }
 
-        // Run pre-processing like setting the language
         $this->preProcess();
     }
 
@@ -87,16 +79,6 @@ abstract class ApiBaseController extends ResourceController
         return $this->userData[$key] ?? null;
     }
 
-    private function getAuthenticatedUserData(): array
-    {
-        // If you used the CI4 'auth' service or a custom registry:
-        // return service('auth')->user();
-
-        // OR if you want to keep it simple, check a static property
-        // you set in your Filter:
-        return array();
-    }
-
     /**
      * Handles localization and environment setup.
      * @throws Exception
@@ -119,8 +101,6 @@ abstract class ApiBaseController extends ResourceController
         if (!empty($this->userData['language'])) {
             return $this->userData['language'];
         }
-
-        // Use CI4 built-in detection for 'Accept-Language' header
         return $this->request->getLocale();
     }
 
@@ -129,12 +109,10 @@ abstract class ApiBaseController extends ResourceController
      */
     protected function render(array $data, int $status = 200): ResponseInterface
     {
-        // 1. Debug Logging (Replaces Response::debugResponse)
         if (config('App')->apiLogAllRequests ?? false) {
             $this->logRequest($data);
         }
 
-        // 2. Encryption (Replaces Response::encryptData)
         if (config('Api')->ENCRYPT_DATA_TRANSFER && $status === 200) {
             $jsonData = json_encode($data);
             $publicKey = file_get_contents(ROOTPATH . config('Api')->PUBLIC_KEY);
@@ -145,7 +123,6 @@ abstract class ApiBaseController extends ResourceController
                 ->setBody(base64_encode($encrypted));
         }
 
-        // 3. Standard JSON Response
         return $this->respond($data, $status);
     }
 
@@ -188,21 +165,20 @@ abstract class ApiBaseController extends ResourceController
             $data['preferences'] = json_encode(array_merge($currentPrefs, $data['preferences']));
         }
 
-        // 5. Handle Auth (Encryption) - requires your own Encrypter setup
+        // 5. Handle Auth (Encryption)
         if (isset($data['auth'])) {
             $currentAuth = $this->getUserData('auth') ?? [];
             if (is_string($currentAuth)) {
                 $currentAuth = json_decode($currentAuth, true) ?? [];
             }
             $mergedAuth = json_encode(array_merge($currentAuth, $data['auth']));
-            // Use CI4 Encryption Service
             $encrypter = Services::encrypter();
             $data['auth'] = base64_encode($encrypter->encrypt($mergedAuth));
         }
 
         // 6. Execute Update via CI4 Query Builder
         $db = Database::connect();
-        $tableName = $this->app['tables']['user'] ?? 'w_yf_api_user';
+        $tableName = $this->app['tables']['user'];
         $db->table($tableName)
             ->where(['id' => $this->userData['id']])
             ->update($data);
@@ -220,18 +196,18 @@ abstract class ApiBaseController extends ResourceController
             return;
         }
 
-        $data['changed'] = date(self::DATE_TIME_FORMAT);
-        $data['ip'] = $this->request->getIPAddress();
+        $data['changedon'] = date(self::DATE_TIME_FORMAT);
+        $data['client_ip'] = $this->request->getIPAddress();
 
         $parentIdHeader = $this->request->getHeader('x-parent-id');
         $data['parent_id'] = $parentIdHeader ? $parentIdHeader->getValue() : 0;
 
         $data['last_method'] = $this->request->getServer('REQUEST_URI');
-        $data['agent'] = substr($this->request->getUserAgent()->getAgentString() ?: '-', 0, 100);
+        $data['client_agent'] = substr($this->request->getUserAgent()->getAgentString() ?: '-', 0, 100);
 
         Database::connect()
             ->table($this->app['tables']['session'])
-            ->where(['id' => $this->userData['sid']])
+            ->where(['sid' => $this->userData['sid']])
             ->update($data);
     }
 

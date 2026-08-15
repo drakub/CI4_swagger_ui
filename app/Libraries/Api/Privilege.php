@@ -20,7 +20,6 @@ class Privilege
         $privileges = $user->get('profile_tabs_permission') ?? [];
         $tabId = static::getTabId($moduleName);
 
-        // Check if module is allowed (0 = Allowed in YetiForce)
         if (isset($privileges[$tabId]) && $privileges[$tabId] !== 0) {
             return false;
         }

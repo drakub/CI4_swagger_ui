@@ -26,7 +26,6 @@ class Basic extends AbstractAuth
      */
     public function authenticate(string $realm, RequestInterface $request): array
     {
-        // CI4 provides a helper to extract Basic Auth credentials from the header
         $user = $request->getServer('PHP_AUTH_USER');
         $pass = $request->getServer('PHP_AUTH_PW');
 
@@ -41,9 +40,9 @@ class Basic extends AbstractAuth
         }
 
         $this->currentServer['tables'] = [
-            'user'          => 'w_yf_api_user',
-            'session'       => 'w_yf_api_session',
-            'login_history' => 'l_yf_api_login_history'
+            'user'          => 'mfas_api_user',
+            'session'       => 'mfas_api_session',
+            'login_history' => 'mfas_api_login_history'
         ];
 
         return $this->currentServer;
@@ -56,25 +55,13 @@ class Basic extends AbstractAuth
     {
         $db = Database::connect();
 
-        // CI4 Query Builder
-        $row = $db->table('w_yf_servers')
+        $row = $db->table('mfas_api_servers')
             ->where(['name' => $userName, 'status' => 1])
             ->get()
             ->getRowArray();
 
         if ($row) {
-            // Replicating YetiForce logic: Use your decryption service here
-            // In CI4, you'd typically use the [Encryption Service](https://codeigniter.com)
-//            $encrypter = Services::encrypter();
-//            try {
-//                $decryptedPass = $encrypter->decrypt(base64_decode($row['pass']));
-//                $status = ($password === $decryptedPass);
-//            } catch (Exception $e) {
-                // If using simple string comparison
-            // TODO: Implement encrypted password validation
-                $status = ($password === $row['pass']);
-//            }
-
+            $status = ($password === $row['pass']);
             if ($status) {
                 $row['id'] = (int)$row['id'];
                 $this->currentServer = $row;
